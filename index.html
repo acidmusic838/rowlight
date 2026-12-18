@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Rowlight · CSV inspector</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:#142f2a;font:16px/1.5 system-ui}main{max-width:1050px;margin:auto;padding:28px 5%}header,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{font-weight:800}small,p{color:#53665f}h1{font-size:clamp(34px,6vw,62px);letter-spacing:-.055em;line-height:1.05;margin:32px 0 12px}button,select{font:inherit;border:1px solid #b9c9bf;padding:10px 16px;border-radius:10px;background:white;color:inherit;cursor:pointer;font-weight:600}button:hover{box-shadow:0 0 0 2px #80b39c}#drop{background:#103c34;color:white;padding:24px;border-radius:18px;margin:26px 0}#drop button{background:#ccfa83;border:0}#drop #demo{background:transparent;border:1px solid #91b4a3;color:white}#drop small{color:#c0d9cf;display:block}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}.stats div,.table{background:white;border:1px solid #dae1d8;border-radius:14px;padding:16px}.stats b{display:block;font-size:30px;letter-spacing:-1px}.table{padding:0;overflow:auto;max-height:440px}table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}th,td{padding:13px;border-bottom:1px solid #e3ebe4;overflow-wrap:anywhere;min-width:90px}th{position:sticky;top:0;background:#e4ebe3}td:nth-child(2){font-weight:700;color:#934316}#error{color:#9f2917}#fileName{overflow-wrap:anywhere}select{max-width:100%}@media(max-width:650px){.stats{grid-template-columns:1fr 1fr}.stats div{padding:10px}#drop{padding:16px}}
+</style>
+<main>
+<header><span>▥ &nbsp; ROWLIGHT</span><small>Local processing · No uploads</small></header>
+<h1>Check your CSV<br>before you share it.</h1>
+<p>Find repeated records, blank fields, uneven rows and unusual values.</p>
+<section id="drop" class="bar"><div><strong>Drop a CSV file here</strong><small>UTF-8 · Comma separated · Up to 2 MiB</small></div><div class="bar"><input hidden type="file" id="file" accept=".csv,text/csv"><button id="choose">Open CSV</button><button id="demo">Try sample</button></div></section>
+<p role="alert" id="error"></p>
+<section hidden id="results">
+<div class="bar"><strong id="fileName"></strong><button id="save">Export findings ↓</button></div>
+<div class="stats" id="stats" aria-live="polite"></div>
+<div class="bar"><h2>Findings</h2><select id="filter" aria-label="Filter findings"></select></div>
+<div class="table"><table><thead><tr><th>Record</th><th>Check</th><th>Column</th><th>Detail</th></tr></thead><tbody id="body"></tbody></table></div>
+<p id="count"></p><small>Record 1 is the header. Type checks are hints. Export includes all findings, with column names but no raw cell values. Your original file stays unchanged.</small>
+</section>
+</main>
+<script>
+"use strict";
+function parseCSV(text){
+  text=text.replace(/^\uFEFF/,"");
+  const rows=[];
+  let row=[],field="",quoted=false,closed=false,cells=0;
+  function push(){
+    if(++cells>150000 || row.length>=300)throw Error("Limit exceeded: 150,000 cells or 300 columns.");
+    row.push(field);field="";closed=false;
+  }
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(quoted){
+      if(c!=='"')field+=c;
+      else if(text[i+1]==='"'){field+='"';i++}
+      else{quoted=false;closed=true}
+    }else if(c===',')push();
+    else if(c==='\n'||c==='\r'){
+      if(c==='\r'&&text[i+1]==='\n')i++;
+      push();rows.push(row);row=[];
+    }else if(closed)throw Error("Unexpected text after quote in record "+(rows.length+1));
+    else if(c==='"'){
+      if(field)throw Error("Unexpected quote in record "+(rows.length+1));
+      quoted=true;
+    }else field+=c;
+  }
+  if(quoted)throw Error("Unclosed quote in record "+(rows.length+1));
+  if(field||closed||row.length){push();rows.push(row)}
+  return rows;
+}
+function inspect(text){
+  const [head,...data]=parseCSV(text);
+  if(!head||!data.length)throw Error("Include a header and at least one data record.");
+  if(head.length*data.length>150000)throw Error("Too many records for this header width.");
+  const issues=[],seen=new Map(),names=new Set(),flagged=new Set();
+  const label=j=>j<0?"—":(j+1)+" · "+(head[j].trim().slice(0,60)||"(unnamed)");
+  function add(n,kind,j,detail){
+    issues.push([n,kind,label(j),detail]);
+    if(n>1)flagged.add(n);
+  }
+  head.forEach((name,j)=>{
+    const key=name.trim().toLowerCase();
+    if(!key)add(1,"Header",j,"Missing name");
+    else if(names.has(key))add(1,"Header",j,"Repeated name");
+    names.add(key);
+  });
+  const valid=data.filter(r=>r.length===head.length);
+  const numeric=s=>/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(s.trim());
+  const expected=head.map((name,j)=>{
+    const values=valid.map(r=>r[j]).filter(v=>v.trim());
+    return values.length>=5&&values.filter(numeric).length>=values.length*.8;
+  });
+  data.forEach((r,i)=>{
+    const n=i+2,key=JSON.stringify(r);
+    if(seen.has(key))add(n,"Duplicate",-1,"Matches record "+seen.get(key));
+    else seen.set(key,n);
+    if(r.length!==head.length){add(n,"Width",-1,"Expected "+head.length+", found "+r.length);return}
+    r.forEach((v,j)=>{
+      if(!v.trim())add(n,"Blank",j,"Empty or whitespace only");
+      else{
+        if(v!==v.trim())add(n,"Spacing",j,"Leading or trailing whitespace");
+        if(expected[j]&&!numeric(v))add(n,"Type",j,"Usually a decimal number");
+      }
+    });
+  });
+  return {rows:data.length,columns:head.length,flagged:flagged.size,issues};
+}
+const get=id=>document.getElementById(id);
+let report,version=0;
+function draw(){
+  const kind=get("filter").value;
+  const matches=report.issues.filter(r=>!kind||r[1]===kind);
+  get("body").replaceChildren();
+  for(const row of matches.slice(0,200)){
+    const tr=get("body").insertRow();
+    for(const value of row)tr.insertCell().textContent=value;
+  }
+  get("count").textContent=matches.length?"Showing "+Math.min(matches.length,200)+" of "+matches.length+" findings.":"No findings for this selection.";
+}
+async function load(file){
+  const id=++version;
+  get("results").hidden=true;get("error").textContent="";report=null;
+  try{
+    if(file.size>2097152)throw Error("Choose a file up to 2 MiB.");
+    const bytes=await file.arrayBuffer();
+    if(id!==version)return;
+    report=inspect(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+    get("fileName").textContent=file.name;
+    get("stats").replaceChildren();
+    for(const [name,value] of [["Records",report.rows],["Columns",report.columns],["Flagged rows",report.flagged],["Findings",report.issues.length]]){
+      const card=document.createElement("div"),num=document.createElement("b");
+      num.textContent=value.toLocaleString();card.append(name,num);get("stats").append(card);
+    }
+    get("filter").replaceChildren(new Option("All checks",""));
+    for(const kind of new Set(report.issues.map(r=>r[1])))get("filter").add(new Option(kind,kind));
+    get("results").hidden=false;draw();
+  }catch(e){if(id===version)get("error").textContent=e.message}
+}
+get("choose").onclick=()=>get("file").click();
+get("file").onchange=e=>{if(e.target.files.length)load(e.target.files[0]);e.target.value=""};
+get("demo").onclick=()=>load(new File(["Item,Price,Zone\nTea,12,East\nTea,12,East\nCoffee,18,\nMilk,9, South\nJuice,unknown,West\nRice,4"],"sample.csv"));
+get("filter").onchange=draw;
+document.ondragover=e=>e.preventDefault();
+document.ondrop=e=>{e.preventDefault();if(e.dataTransfer.files.length)load(e.dataTransfer.files[0])};
+get("save").onclick=()=>{
+  const blob=new Blob([JSON.stringify({fields:["record","check","column","detail"],...report},null,2)],{type:"application/json"});
+  const link=document.createElement("a");link.href=URL.createObjectURL(blob);link.download="rowlight-findings.json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+};
+</script>
+</html>
